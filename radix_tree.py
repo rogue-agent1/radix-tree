@@ -1,149 +1,57 @@
 #!/usr/bin/env python3
-"""Radix tree (compact trie / Patricia tree) — space-efficient prefix lookup.
-
-One file. Zero deps. Does one thing well.
-
-Compresses single-child chains into one node. O(k) lookup where k = key length.
-Used in Linux kernel routing, Redis, IP routing tables.
-"""
+"""Radix tree — compressed trie for memory-efficient string storage."""
 import sys
 
 class RadixNode:
-    __slots__ = ('prefix', 'children', 'value', 'is_end')
-    def __init__(self, prefix="", value=None, is_end=False):
-        self.prefix = prefix
-        self.children = {}  # first char -> RadixNode
-        self.value = value
-        self.is_end = is_end
+    def __init__(self, label="", end=False):
+        self.label, self.end = label, end; self.children = {}
 
 class RadixTree:
-    def __init__(self):
-        self.root = RadixNode()
-        self.size = 0
-
-    def insert(self, key, value=True):
-        node = self.root
-        remaining = key
-        while remaining:
-            first = remaining[0]
-            if first not in node.children:
-                node.children[first] = RadixNode(remaining, value, True)
-                self.size += 1
-                return
-            child = node.children[first]
-            # Find common prefix length
-            common = 0
-            while common < len(child.prefix) and common < len(remaining) and child.prefix[common] == remaining[common]:
-                common += 1
-            if common == len(child.prefix):
-                # Child prefix fully consumed
-                remaining = remaining[common:]
-                if not remaining:
-                    if not child.is_end:
-                        self.size += 1
-                    child.is_end = True
-                    child.value = value
-                    return
-                node = child
-            else:
+    def __init__(self): self.root = RadixNode()
+    def insert(self, word):
+        n = self.root; i = 0
+        while i < len(word):
+            found = False
+            for k, child in n.children.items():
+                prefix_len = 0
+                while prefix_len < len(k) and i + prefix_len < len(word) and k[prefix_len] == word[i+prefix_len]:
+                    prefix_len += 1
+                if prefix_len == 0: continue
+                if prefix_len == len(k):
+                    n = child; i += prefix_len; found = True; break
                 # Split
-                split = RadixNode(child.prefix[:common])
-                split.children[child.prefix[common]] = child
-                child.prefix = child.prefix[common:]
-                node.children[first] = split
-                if common == len(remaining):
-                    split.is_end = True
-                    split.value = value
-                    self.size += 1
-                else:
-                    new_leaf = RadixNode(remaining[common:], value, True)
-                    split.children[remaining[common]] = new_leaf
-                    self.size += 1
+                new_mid = RadixNode(k[:prefix_len])
+                child.label = k[prefix_len:]
+                new_mid.children[k[prefix_len:]] = child
+                del n.children[k]; n.children[k[:prefix_len]] = new_mid
+                rest = word[i+prefix_len:]
+                if rest:
+                    new_leaf = RadixNode(rest, True)
+                    new_mid.children[rest] = new_leaf
+                else: new_mid.end = True
                 return
-
-    def get(self, key):
-        node = self.root
-        remaining = key
-        while remaining:
-            first = remaining[0]
-            if first not in node.children:
-                return None
-            child = node.children[first]
-            if not remaining.startswith(child.prefix):
-                return None
-            remaining = remaining[len(child.prefix):]
-            if not remaining:
-                return child.value if child.is_end else None
-            node = child
-        return node.value if node.is_end else None
-
-    def __contains__(self, key):
-        return self.get(key) is not None
-
-    def prefix_search(self, prefix):
-        """Find all keys with given prefix."""
-        node = self.root
-        remaining = prefix
-        path = ""
-        while remaining:
-            first = remaining[0]
-            if first not in node.children:
-                return []
-            child = node.children[first]
-            if len(remaining) <= len(child.prefix):
-                if child.prefix.startswith(remaining):
-                    path += child.prefix
-                    node = child
-                    break
-                return []
-            if not remaining.startswith(child.prefix):
-                return []
-            path += child.prefix
-            remaining = remaining[len(child.prefix):]
-            node = child
-        else:
-            pass
-        # Collect all keys under node
-        results = []
-        def collect(n, p):
-            if n.is_end:
-                results.append((p, n.value))
-            for c in n.children.values():
-                collect(c, p + c.prefix)
-        collect(node, path)
-        return results
-
-    def __len__(self):
-        return self.size
-
-def _tree_str(node, prefix="", indent=""):
-    lines = []
-    label = f"'{node.prefix}'" if node.prefix else "(root)"
-    val = f" = {node.value}" if node.is_end else ""
-    lines.append(f"{indent}{label}{val}")
-    children = list(node.children.values())
-    for i, child in enumerate(children):
-        connector = "└── " if i == len(children) - 1 else "├── "
-        extension = "    " if i == len(children) - 1 else "│   "
-        lines.extend(_tree_str(child, "", indent + connector))
-    return lines
+            if not found:
+                n.children[word[i:]] = RadixNode(word[i:], True); return
+        n.end = True
+    def search(self, word):
+        n = self.root; i = 0
+        while i < len(word):
+            found = False
+            for k, child in n.children.items():
+                if word[i:i+len(k)] == k:
+                    n = child; i += len(k); found = True; break
+            if not found: return False
+        return n.end
+    def words(self):
+        res = []; self._collect(self.root, "", res); return res
+    def _collect(self, n, prefix, res):
+        if n.end: res.append(prefix)
+        for k, child in sorted(n.children.items()): self._collect(child, prefix+k, res)
 
 def main():
-    tree = RadixTree()
-    words = ["romane", "romanus", "romulus", "rubens", "ruber", "rubicon", "rubicundus"]
-    for w in words:
-        tree.insert(w, w)
-    print(f"Radix Tree ({len(tree)} keys):\n")
-    for line in _tree_str(tree.root):
-        print(f"  {line}")
-    # Lookups
-    print(f"\n  get('romane'): {tree.get('romane')}")
-    print(f"  get('rom'): {tree.get('rom')}")
-    # Prefix search
-    results = tree.prefix_search("rub")
-    print(f"\n  prefix('rub'): {[k for k,v in results]}")
-    results = tree.prefix_search("rom")
-    print(f"  prefix('rom'): {[k for k,v in results]}")
+    rt = RadixTree()
+    for w in ["test","testing","tester","team","toast"]: rt.insert(w)
+    print(f"Words: {rt.words()}")
+    print(f"search 'test': {rt.search('test')}, 'tea': {rt.search('tea')}")
 
-if __name__ == "__main__":
-    main()
+if __name__ == "__main__": main()
